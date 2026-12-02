@@ -1,0 +1,16 @@
+#include <windows.h>
+1 ICON "../../assets/FaceLock.ico"
+1 24 "app.manifest"
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION 2,0,0,0
+ PRODUCTVERSION 2,0,0,0
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+BEGIN
+  BLOCK "StringFileInfo" BEGIN BLOCK "040904B0" BEGIN
+    VALUE "FileDescription", "FaceLock - face sign-in for Windows"
+    VALUE "ProductName", "FaceLock"
+    VALUE "FileVersion", "2.0.0.0"
+  END END
+  BLOCK "VarFileInfo" BEGIN VALUE "Translation", 0x409, 1200 END
+END

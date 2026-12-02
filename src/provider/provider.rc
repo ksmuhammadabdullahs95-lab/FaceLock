@@ -1,0 +1,15 @@
+#include <windows.h>
+101 BITMAP "../../assets/tile.bmp"
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION 2,0,0,0
+ PRODUCTVERSION 2,0,0,0
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_DLL
+BEGIN
+  BLOCK "StringFileInfo" BEGIN BLOCK "040904B0" BEGIN
+    VALUE "FileDescription", "FaceLock Credential Provider"
+    VALUE "ProductName", "FaceLock"
+    VALUE "FileVersion", "2.0.0.0"
+  END END
+  BLOCK "VarFileInfo" BEGIN VALUE "Translation", 0x409, 1200 END
+END

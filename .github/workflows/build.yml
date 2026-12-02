@@ -1,0 +1,129 @@
+name: Build FaceLock installer
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write      # only used to attach the installer to a GitHub Release on version tags
+
+jobs:
+  # Fast, model-free logic tests (state machines, liveness geometry, lockout, config, image quality)
+  portable-tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y cmake g++ libopencv-dev python3
+      - name: Download and verify models + test images
+        run: ./scripts/get_models.sh
+      - name: Build and test
+        run: |
+          cmake -S . -B build-linux -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-linux -j
+          ctest --test-dir build-linux --output-on-failure
+
+  windows:
+    runs-on: windows-2022
+    env:
+      VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/.vcpkg-cache,readwrite"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache vcpkg binaries (OpenCV takes ~25 min the first time, seconds afterwards)
+        uses: actions/cache@v4
+        with:
+          path: .vcpkg-cache
+          key: vcpkg-${{ runner.os }}-${{ hashFiles('vcpkg.json') }}
+          restore-keys: vcpkg-${{ runner.os }}-
+
+      - name: Set up the MSVC build environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with: { arch: x64 }
+
+      - name: Download and verify the AI models (SHA-256 pinned)
+        shell: pwsh
+        run: ./scripts/Get-Models.ps1
+
+      - name: Configure (installs OpenCV through vcpkg, static linking)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force .vcpkg-cache | Out-Null
+          cmake -S . -B build -A x64 `
+            -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET=x64-windows-static
+
+      - name: Compile all native components
+        run: cmake --build build --config Release --parallel
+
+      - name: Run automated tests
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Show Windows self-test report (CNG, DPAPI, ACL, models)
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path build/selftest.txt) { Get-Content build/selftest.txt }
+
+      - name: Install Inno Setup if the runner lacks it
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          if (-not (Test-Path $iscc)) { throw "Inno Setup not available" }
+
+      - name: Build FaceLock-Setup.exe
+        shell: pwsh
+        run: |
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer\FaceLock.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
+
+      - name: Installer smoke test (silent install -> verify -> silent uninstall -> verify clean)
+        shell: pwsh
+        run: |
+          $key = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\Credential Providers\{7E3B1A52-4C0D-4D88-9B6F-2A1E5C9D0F31}'
+          $setup = Resolve-Path dist\FaceLock-Setup.exe
+          $p = Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-','/LOG=install.log' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content install.log -Tail 40; throw "install failed ($($p.ExitCode))" }
+          $app = "$env:ProgramFiles\FaceLock"
+          foreach ($f in 'FaceLockProvider.dll','FaceLockAuth.exe','FaceLock.exe','models\face_detection_yunet_2023mar.onnx','models\face_recognition_sface_2021dec.onnx','recovery\FaceLock-Recovery.cmd') {
+            if (-not (Test-Path "$app\$f")) { throw "missing after install: $f" } }
+          if (-not (Test-Path $key)) { throw "credential provider not registered" }
+          if ((Get-ItemProperty 'HKLM:\SOFTWARE\FaceLock').Enabled -ne 1) { throw "Enabled flag not set" }
+          # the recovery script must remove the provider and disable face sign-in
+          cmd /c "`"$app\recovery\FaceLock-Recovery.cmd`""
+          if (Test-Path $key) { throw "recovery script did not unhook the provider" }
+          $u = Get-ChildItem "$app\unins*.exe" | Select-Object -First 1
+          $p = Start-Process $u.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+          Start-Sleep 3
+          if (Test-Path $key) { throw "provider still registered after uninstall" }
+          if (Test-Path "$env:ProgramData\FaceLock") { throw "face data folder not purged" }
+          if (Test-Path 'HKLM:\SOFTWARE\FaceLock') { throw "registry settings not removed" }
+          Write-Host "Installer + uninstaller smoke test passed"
+
+      - name: SHA-256 checksum
+        shell: pwsh
+        run: |
+          $h = (Get-FileHash dist\FaceLock-Setup.exe -Algorithm SHA256).Hash.ToLower()
+          "$h  FaceLock-Setup.exe" | Out-File -Encoding ascii dist\FaceLock-Setup.exe.sha256
+          Get-Content dist\FaceLock-Setup.exe.sha256
+
+      - name: Upload FaceLock-Setup.exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: FaceLock-Setup
+          path: |
+            dist/FaceLock-Setup.exe
+            dist/FaceLock-Setup.exe.sha256
+          if-no-files-found: error
+
+      - name: Attach to GitHub Release (version tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/FaceLock-Setup.exe
+            dist/FaceLock-Setup.exe.sha256

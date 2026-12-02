@@ -1,0 +1,6 @@
+models/*.onnx
+tests/data/*.jpg
+build/
+dist/
+.deps/
+.vcpkg-cache/
